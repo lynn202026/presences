@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Présences Pôle Féminin</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icone.png">
+<meta name="theme-color" content="#8a1f47">
+<style>
+  body { font-family: sans-serif; max-width: 440px; margin: auto; padding: 16px; background: #fdf1f4; color: #4a1029; }
+  input, button, select { width: 100%; box-sizing: border-box; padding: 12px; margin: 5px 0; font-size: 16px; border-radius: 8px; border: 1px solid #c98aa0; }
+  button { background: #8a1f47; color: #fff; border: none; }
+  nav { display: flex; gap: 6px; }
+  .cache { display: none; }
+  .fiche { background: #fff; border-radius: 8px; padding: 10px; margin: 8px 0; }
+  #message { font-size: 19px; padding: 12px; border-radius: 8px; white-space: pre-line; }
+  #message:empty { display: none; }
+  canvas { max-width: 100%; background: #fff; }
+</style>
+</head>
+<body>
+<h2>Présences Pôle Féminin</h2>
+<div id="message"></div>
+
+<section id="connexion">
+  <input id="courriel" type="email" placeholder="Courriel">
+  <input id="motdepasse" type="password" placeholder="Mot de passe">
+  <button id="entrer">Se connecter</button>
+</section>
+
+<section id="appli" class="cache">
+  <nav>
+    <button data-page="scan">Scanner</button>
+    <button data-page="membres">Membres</button>
+    <button id="sortir">Quitter</button>
+  </nav>
+
+  <div id="scan">
+    <input id="nomActivite" placeholder="Nouvelle activité">
+    <button id="ajouterActivite">Créer pour aujourd'hui</button>
+    <select id="activite"></select>
+    <button id="ouvrir">Ouvrir la caméra</button>
+    <div id="camera"></div>
+    <input id="manuel" placeholder="Ou tapez le numéro de la carte">
+    <button id="valider">Enregistrer</button>
+  </div>
+
+  <div id="membres" class="cache">
+    <input id="nomMembre" placeholder="Nom de la nouvelle membre">
+    <button id="ajouterMembre">Ajouter et créer sa carte</button>
+    <canvas id="codebarres" class="cache"></canvas>
+    <button id="telecharger" class="cache">Télécharger le code-barres</button>
+    <input id="chercher" placeholder="Chercher un nom">
+    <div id="liste"></div>
+  </div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+<script>
+// ====== À REMPLIR (Supabase > Project Settings) ======
+const URL_PROJET = 'https://hwdlvmzmiuvlaakremte.supabase.co';
+const CLE_PUBLIQUE = 'sb_publishable_gKkrXzsG9gKQzlvex0c9FQ_RYl0hhBY';   // jamais la clé "secret"
+// =====================================================
+
+const db = supabase.createClient(URL_PROJET, CLE_PUBLIQUE);
+const $ = id => document.getElementById(id);
+let dernier = '', quand = 0, occupe = false, camera = null;
+
+function dire(texte, couleur = '#ffe3a3') {
+  $('message').textContent = texte;
+  $('message').style.background = couleur;
+}
+function verifier({ data, error }) {
+  if (error) {
+    const traductions = {
+      'Invalid login credentials': 'Courriel ou mot de passe incorrect.',
+      'Email not confirmed': "Ce courriel n'est pas confirmé."
+    };
+    let texte = traductions[error.message];
+    if (!texte && error.code === '23505') texte = 'Cette activité existe déjà pour aujourd\'hui.';
+    dire(texte || "Un problème est survenu. Vérifiez la connexion Internet et réessayez.", '#ffc9c9');
+    console.error(error);
+    throw error;
+  }
+  return data;
+}
+const aujourdhui = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
+
+function montrer(connectee) {
+  $('connexion').classList.toggle('cache', connectee);
+  $('appli').classList.toggle('cache', !connectee);
+}
+
+async function chargerActivites() {
+  const liste = verifier(await db.from('activites').select().eq('jour', aujourdhui()).order('id', { ascending: false }));
+  $('activite').replaceChildren(...liste.map(a => new Option(a.nom, a.id)));
+  if (!liste.length) $('activite').add(new Option("Créez d'abord une activité", ''));
+}
+
+async function chargerMembres() {
+  const liste = verifier(await db.from('membres').select('id, nom, cadeaux_remis, participations(count)').order('nom'));
+  const filtre = $('chercher').value.toLowerCase();
+  $('liste').replaceChildren(...liste.filter(m => m.nom.toLowerCase().includes(filtre)).map(m => {
+    const total = m.participations[0].count;
+    const aDonner = Math.floor(total / 10) - m.cadeaux_remis;
+    const fiche = document.createElement('div');
+    fiche.className = 'fiche';
+    fiche.textContent = `${m.nom} (${m.id}) : ${total} participation(s)`;
+    const bouton = (texte, action) => {
+      const b = document.createElement('button');
+      b.textContent = texte; b.onclick = action; fiche.append(b);
+    };
+    bouton('Voir son code-barres', () => dessiner(m.id));
+    if (aDonner > 0) bouton(`🎁 Cadeau remis (${aDonner} à donner)`, async () => {
+      verifier(await db.from('membres').update({ cadeaux_remis: m.cadeaux_remis + 1 }).eq('id', m.id));
+      chargerMembres();
+    });
+    return fiche;
+  }));
+}
+
+function dessiner(id) {
+  JsBarcode('#codebarres', id, { format: 'CODE128', width: 3, height: 110, margin: 20 });
+  $('codebarres').dataset.id = id;
+  $('codebarres').classList.remove('cache');
+  $('telecharger').classList.remove('cache');
+  $('codebarres').scrollIntoView();
+}
+
+async function scanner(numero) {
+  if (occupe || !numero.trim()) return;
+  if (!$('activite').value) return dire("Créez d'abord une activité.");
+  occupe = true;
+  try {
+    const r = verifier(await db.rpc('enregistrer', { p_membre: numero, p_activite: Number($('activite').value) }));
+    let texte = r.nom ? `${r.nom}\n${r.message}\nTotal : ${r.total}` : r.message;
+    if (r.cadeau) texte += '\n🎁 CADEAU à remettre !';
+    dire(texte, r.cadeau ? '#ffd966' : r.ok ? '#c8efc8' : '#ffc9c9');
+    if (r.ok && navigator.vibrate) navigator.vibrate(200);
+  } finally { occupe = false; }
+}
+
+$('entrer').onclick = async () => {
+  verifier(await db.auth.signInWithPassword({ email: $('courriel').value.trim(), password: $('motdepasse').value }));
+  dire('');
+  montrer(true);
+  chargerActivites();
+};
+$('sortir').onclick = async () => { await db.auth.signOut(); location.reload(); };
+
+document.querySelectorAll('[data-page]').forEach(b => b.onclick = () => {
+  ['scan', 'membres'].forEach(p => $(p).classList.toggle('cache', p !== b.dataset.page));
+  dire('');
+  if (b.dataset.page === 'membres') chargerMembres();
+});
+
+$('ajouterActivite').onclick = async () => {
+  const nom = $('nomActivite').value.trim();
+  if (!nom) return;
+  verifier(await db.from('activites').insert({ nom }));
+  $('nomActivite').value = '';
+  chargerActivites();
+};
+
+$('ajouterMembre').onclick = async () => {
+  const nom = $('nomMembre').value.trim();
+  if (!nom) return;
+  const m = verifier(await db.from('membres').insert({ nom }).select().single());
+  $('nomMembre').value = '';
+  await chargerMembres();
+  dessiner(m.id);
+};
+$('chercher').oninput = chargerMembres;
+
+$('telecharger').onclick = () => {
+  const lien = document.createElement('a');
+  lien.href = $('codebarres').toDataURL('image/png');
+  lien.download = $('codebarres').dataset.id + '.png';
+  lien.click();
+};
+
+$('ouvrir').onclick = async () => {
+  if (camera) {                       // 2e clic : on ferme la caméra
+    await camera.stop(); camera.clear(); camera = null;
+    $('ouvrir').textContent = 'Ouvrir la caméra';
+    return;
+  }
+  camera = new Html5Qrcode('camera', { formatsToSupport: [Html5QrcodeSupportedFormats.CODE_128] });
+  try {
+    await camera.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 280, height: 120 } }, texte => {
+      if (texte === dernier && Date.now() - quand < 5000) return;
+      dernier = texte; quand = Date.now();
+      scanner(texte);
+    });
+    $('ouvrir').textContent = 'Fermer la caméra';
+  } catch (e) {
+    camera = null;
+    dire("Impossible d'ouvrir la caméra. Autorisez la caméra dans les réglages du navigateur.", '#ffc9c9');
+  }
+};
+$('valider').onclick = () => scanner($('manuel').value);
+
+db.auth.getSession().then(({ data }) => {
+  if (data.session) { montrer(true); chargerActivites(); }
+});
+</script>
+</body>
+</html>
