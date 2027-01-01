@@ -14,7 +14,7 @@
   nav { display: flex; gap: 6px; }
   .cache { display: none; }
   .fiche { background: #fff; border-radius: 8px; padding: 10px; margin: 8px 0; }
-  #message { font-size: 19px; padding: 12px; border-radius: 8px; white-space: pre-line; }
+  #message { position: fixed; left: 12px; right: 12px; bottom: 24px; z-index: 10; font-size: 22px; font-weight: bold; text-align: center; padding: 18px; border-radius: 12px; box-shadow: 0 4px 16px #0006; white-space: pre-line; }
   #message:empty { display: none; }
   canvas { max-width: 100%; background: #fff; }
 </style>
@@ -48,7 +48,10 @@
 
   <div id="membres" class="cache">
     <input id="nomMembre" placeholder="Nom de la nouvelle membre">
-    <button id="ajouterMembre">Ajouter et créer sa carte</button>
+    <input id="numeroCarte" placeholder="Numéro déjà sur la carte (facultatif)">
+    <button id="scannerCarte">Scanner une carte déjà faite</button>
+    <div id="cameraCarte"></div>
+    <button id="ajouterMembre">Ajouter la membre</button>
     <canvas id="codebarres" class="cache"></canvas>
     <button id="telecharger" class="cache">Télécharger le code-barres</button>
     <input id="chercher" placeholder="Chercher un nom">
@@ -101,14 +104,14 @@ async function chargerActivites() {
 }
 
 async function chargerMembres() {
-  const liste = verifier(await db.from('membres').select('id, nom, cadeaux_remis, participations(count)').order('nom'));
+  const liste = verifier(await db.from('membres').select('*, participations(count)').order('nom'));
   const filtre = $('chercher').value.toLowerCase();
-  $('liste').replaceChildren(...liste.filter(m => m.nom.toLowerCase().includes(filtre)).map(m => {
+  $('liste').replaceChildren(...liste.filter(m => (m.nom + ' ' + (m.courriel || '')).toLowerCase().includes(filtre)).map(m => {
     const total = m.participations[0].count;
     const aDonner = Math.floor(total / 10) - m.cadeaux_remis;
     const fiche = document.createElement('div');
     fiche.className = 'fiche';
-    fiche.textContent = `${m.nom} (${m.id}) : ${total} participation(s)`;
+    fiche.textContent = `${m.nom} (${m.id}) : ${total} participation(s)` + (m.courriel ? ` · ${m.courriel}` : '');
     const bouton = (texte, action) => {
       const b = document.createElement('button');
       b.textContent = texte; b.onclick = action; fiche.append(b);
@@ -152,6 +155,7 @@ $('entrer').onclick = async () => {
 $('sortir').onclick = async () => { await db.auth.signOut(); location.reload(); };
 
 document.querySelectorAll('[data-page]').forEach(b => b.onclick = () => {
+  fermerCamera();
   ['scan', 'membres'].forEach(p => $(p).classList.toggle('cache', p !== b.dataset.page));
   dire('');
   if (b.dataset.page === 'membres') chargerMembres();
@@ -167,11 +171,19 @@ $('ajouterActivite').onclick = async () => {
 
 $('ajouterMembre').onclick = async () => {
   const nom = $('nomMembre').value.trim();
-  if (!nom) return;
-  const m = verifier(await db.from('membres').insert({ nom }).select().single());
-  $('nomMembre').value = '';
+  const numero = $('numeroCarte').value.trim().toUpperCase();
+  if (!nom) return dire("Écrivez d'abord le nom de la membre.");
+  let reponse;
+  for (let essai = 0; essai < 5; essai++) {   // saute les numéros automatiques déjà pris
+    reponse = await db.from('membres').insert(numero ? { id: numero, nom } : { nom }).select().single();
+    if (numero || reponse.error?.code !== '23505') break;
+  }
+  if (numero && reponse.error?.code === '23505') return dire('Cette carte appartient déjà à une membre.', '#ffc9c9');
+  const m = verifier(reponse);
+  $('nomMembre').value = ''; $('numeroCarte').value = '';
+  dire(`${m.nom} ajoutée.\nCarte : ${m.id}`, '#c8efc8');
   await chargerMembres();
-  dessiner(m.id);
+  if (!numero) dessiner(m.id);
 };
 $('chercher').oninput = chargerMembres;
 
@@ -182,25 +194,47 @@ $('telecharger').onclick = () => {
   lien.click();
 };
 
-$('ouvrir').onclick = async () => {
-  if (camera) {                       // 2e clic : on ferme la caméra
-    await camera.stop(); camera.clear(); camera = null;
-    $('ouvrir').textContent = 'Ouvrir la caméra';
-    return;
-  }
-  camera = new Html5Qrcode('camera', { formatsToSupport: [Html5QrcodeSupportedFormats.CODE_128] });
+const F = () => Html5QrcodeSupportedFormats;
+let boutonCamera = null, texteBouton = '';
+
+async function fermerCamera() {
+  if (!camera) return;
+  const c = camera; camera = null;
+  boutonCamera.textContent = texteBouton;
+  await c.stop(); c.clear();
+}
+
+async function ouvrirCamera(zone, bouton, lu) {
+  const memeBouton = camera && boutonCamera === bouton;
+  await fermerCamera();
+  if (memeBouton) return;             // 2e clic : on ferme seulement
+  camera = new Html5Qrcode(zone, { formatsToSupport: [F().CODE_128, F().CODE_39, F().EAN_13, F().UPC_A, F().QR_CODE] });
+  boutonCamera = bouton; texteBouton = bouton.textContent;
   try {
-    await camera.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 280, height: 120 } }, texte => {
-      if (texte === dernier && Date.now() - quand < 5000) return;
-      dernier = texte; quand = Date.now();
-      scanner(texte);
-    });
-    $('ouvrir').textContent = 'Fermer la caméra';
+    await camera.start({ facingMode: 'environment' }, {
+      fps: 10,
+      qrbox: (l, h) => ({ width: Math.floor(l * 0.96), height: Math.floor(h * 0.5) }),
+      videoConstraints: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }
+    }, lu);
+    bouton.textContent = 'Fermer la caméra';
+    dire('Placez le code-barres dans le cadre...');
   } catch (e) {
     camera = null;
     dire("Impossible d'ouvrir la caméra. Autorisez la caméra dans les réglages du navigateur.", '#ffc9c9');
   }
-};
+}
+
+$('ouvrir').onclick = () => ouvrirCamera('camera', $('ouvrir'), texte => {
+  if (texte === dernier && Date.now() - quand < 5000) return;
+  dernier = texte; quand = Date.now();
+  scanner(texte);
+});
+
+$('scannerCarte').onclick = () => ouvrirCamera('cameraCarte', $('scannerCarte'), texte => {
+  $('numeroCarte').value = texte.trim().toUpperCase();
+  fermerCamera();
+  dire('Carte lue : ' + $('numeroCarte').value + '\nÉcrivez le nom, puis « Ajouter la membre ».', '#c8efc8');
+});
 $('valider').onclick = () => scanner($('manuel').value);
 
 db.auth.getSession().then(({ data }) => {

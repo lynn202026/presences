@@ -11,26 +11,28 @@
   label { display: block; text-align: left; margin: 8px 0; }
   label input { width: auto; }
   .cache { display: none; }
-  canvas { max-width: 100%; background: #fff; border-radius: 8px; }
+  #image, canvas { max-width: 100%; }
   #message { color: #a00; }
 </style>
 </head>
 <body>
-<img src="icone.png" alt="" width="110" style="border-radius:22px">
 <h2>Devenir membre du Pôle Féminin</h2>
 
 <div id="formulaire">
-  <input id="prenom" placeholder="Prénom" autocomplete="given-name">
-  <input id="famille" placeholder="Nom de famille" autocomplete="family-name">
-  <label><input id="accord" type="checkbox"> J'accepte que le Pôle Féminin enregistre mon nom et mes participations.</label>
+  <input id="prenom" maxlength="25" placeholder="Prénom" autocomplete="given-name">
+  <input id="famille" maxlength="30" placeholder="Nom de famille" autocomplete="family-name">
+  <input id="courriel" type="email" placeholder="Courriel @ulaval.ca" autocomplete="email">
+  <label><input id="accord" type="checkbox"> J'accepte que le Pôle Féminin enregistre mon nom, mon courriel et mes participations.</label>
   <button id="envoyer">M'inscrire</button>
 </div>
 
 <div id="carte" class="cache">
-  <h3 id="bienvenue"></h3>
+  <h3>Voici votre carte de membre 🎉</h3>
+  <img id="image" alt="Carte de membre">
+  <button id="telecharger">Télécharger ma carte</button>
+  <p>Sur iPhone : appuyez longuement sur la carte, puis « Enregistrer dans Photos ».</p>
+  <p>Aux activités, montrez ce code (luminosité au maximum) :</p>
   <canvas id="codebarres"></canvas>
-  <button id="telecharger">Enregistrer mon code-barres</button>
-  <p>Gardez cette image (ou faites une capture d'écran). Présentez-la à chaque activité.</p>
 </div>
 <p id="message"></p>
 
@@ -41,38 +43,73 @@ const db = supabase.createClient('https://hwdlvmzmiuvlaakremte.supabase.co',
   'sb_publishable_gKkrXzsG9gKQzlvex0c9FQ_RYl0hhBY', { auth: { persistSession: false } });
 const $ = id => document.getElementById(id);
 
-function montrer(m) {
+const charger = src => new Promise((ok, non) => {
+  const i = new Image(); i.onload = () => ok(i); i.onerror = non; i.src = src;
+});
+
+async function montrer(m) {
   $('formulaire').classList.add('cache');
   $('carte').classList.remove('cache');
-  $('bienvenue').textContent = m.nom;
-  JsBarcode('#codebarres', m.id, { format: 'CODE128', width: 3, height: 110, margin: 20 });
-  $('codebarres').dataset.id = m.id;
+  JsBarcode('#codebarres', m.id, { format: 'CODE128', width: 3, height: 104, margin: 12, fontSize: 24 });
+
+  const [recto, verso] = await Promise.all([charger('carte-recto.jpg'), charger('carte-verso.jpg')]);
+  const c = document.createElement('canvas');
+  c.width = 1105; c.height = 727 * 2 + 30;
+  const x = c.getContext('2d');
+  const face = (img, y) => {            // une face aux coins arrondis
+    x.save(); x.beginPath(); x.roundRect(0, y, 1105, 727, 36); x.clip();
+    x.drawImage(img, 0, y); x.restore();
+  };
+  face(recto, 0); face(verso, 757);
+
+  // nom et numéro sur le recto
+  x.fillStyle = '#fff'; x.textBaseline = 'middle';
+  let taille = 31;
+  do { x.font = `bold ${--taille}px Arial, sans-serif`; } while (x.measureText(m.nom).width > 420 && taille > 14);
+  x.fillText(m.nom, 552, 470);
+  x.font = 'bold 29px Arial, sans-serif';
+  x.fillText(m.id, 552, 546);
+
+  // vrai code-barres sur le verso (remplace le dessin)
+  const code = $('codebarres');
+  x.fillStyle = '#fff'; x.fillRect(204, 757 + 236, 698, 154);
+  x.imageSmoothingEnabled = false;
+  const echelle = Math.min(1, 690 / code.width, 152 / code.height);
+  const l = code.width * echelle, h = code.height * echelle;
+  x.drawImage(code, 553 - l / 2, 757 + 313 - h / 2, l, h);
+
+  $('image').src = c.toDataURL('image/png');
+  $('image').dataset.id = m.id;
 }
 
 $('envoyer').onclick = async () => {
   const prenom = $('prenom').value.trim(), famille = $('famille').value.trim();
+  const courriel = $('courriel').value.trim().toLowerCase();
   if (!prenom || !famille) return $('message').textContent = 'Écrivez votre prénom et votre nom.';
+  if (!/^[a-z0-9._+-]+@ulaval\.ca$/.test(courriel)) return $('message').textContent = 'Utilisez votre courriel qui finit par @ulaval.ca.';
   if (!$('accord').checked) return $('message').textContent = 'Cochez la case pour continuer.';
   $('envoyer').disabled = true;
   $('message').textContent = '';
   const nom = prenom + ' ' + famille;
-  const { data, error } = await db.rpc('inscrire', { p_nom: nom });
+  const { data, error } = await db.rpc('inscrire', { p_nom: nom, p_courriel: courriel });
   $('envoyer').disabled = false;
-  if (error) return $('message').textContent = "L'inscription n'a pas fonctionné. Réessayez ou contactez la responsable.";
+  if (error) return $('message').textContent = error.message.includes('deja_inscrite')
+    ? 'Ce courriel est déjà inscrit. Contactez la responsable pour retrouver votre carte.'
+    : "L'inscription n'a pas fonctionné. Réessayez ou contactez la responsable.";
   const m = { nom, id: data };
-  try { localStorage.setItem('macarte', JSON.stringify(m)); } catch (e) {}
+  try { localStorage.setItem('macarte3', JSON.stringify(m)); } catch (e) {}
   montrer(m);
 };
 
 $('telecharger').onclick = () => {
   const lien = document.createElement('a');
-  lien.href = $('codebarres').toDataURL('image/png');
-  lien.download = $('codebarres').dataset.id + '.png';
+  lien.href = $('image').src;
+  lien.download = 'carte-' + $('image').dataset.id + '.png';
   lien.click();
 };
 
 // Sur le même téléphone, on réaffiche la carte au lieu d'inscrire deux fois
-try { const m = JSON.parse(localStorage.getItem('macarte')); if (m) montrer(m); } catch (e) {}
+try { const m = JSON.parse(localStorage.getItem('macarte3')); if (m) montrer(m); } catch (e) {}
 </script>
 </body>
 </html>
