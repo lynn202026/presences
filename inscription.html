@@ -64,8 +64,8 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
 <script>
-const db = supabase.createClient('https://hwdlvmzmiuvlaakremte.supabase.co',
-  'sb_publishable_gKkrXzsG9gKQzlvex0c9FQ_RYl0hhBY', { auth: { persistSession: false } });
+const db = supabase.createClient('https://lpxsltufjgidygjxbkgm.supabase.co',
+  'sb_publishable_nF8RaXrq8V7VdeXyyZ2WrQ_g66WFEio', { auth: { persistSession: false } });
 const $ = id => document.getElementById(id);
 
 const charger = src => new Promise((ok, non) => {
@@ -113,7 +113,7 @@ let courriel = '';
 const oublierAttente = () => { try { localStorage.removeItem('attente'); } catch (e) {} };
 
 function garder(m) {
-  try { localStorage.setItem('macarte3', JSON.stringify(m)); } catch (e) {}
+  try { localStorage.setItem('macarte4', JSON.stringify(m)); } catch (e) {}
   dire('');
   montrer(m);
 }
@@ -173,7 +173,7 @@ addEventListener('beforeinstallprompt', e => {   // Android : installation en un
 $('boutonInstaller').onclick = () => invite && invite.prompt();
 addEventListener('appinstalled', () => $('installer').classList.add('cache'));
 $('autre').onclick = () => {
-  try { localStorage.removeItem('macarte3'); } catch (e) {}
+  try { localStorage.removeItem('macarte4'); } catch (e) {}
   location.reload();
 };
 
@@ -191,7 +191,7 @@ try {
 } catch (e) {}
 
 // Sur le même téléphone, on réaffiche la carte au lieu d'inscrire deux fois
-try { const m = JSON.parse(localStorage.getItem('macarte3')); if (m) montrer(m); } catch (e) {}
+try { const m = JSON.parse(localStorage.getItem('macarte4')); if (m) montrer(m); } catch (e) {}
 </script>
 </body>
 </html>
