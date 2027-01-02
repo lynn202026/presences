@@ -3,7 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Inscription - Pôle Féminin</title>
+<title>Pôle Féminin</title>
+<link rel="manifest" href="manifest-carte.json">
+<link rel="apple-touch-icon" href="icone.png">
+<meta name="apple-mobile-web-app-title" content="Pôle Féminin">
+<meta name="theme-color" content="#8a1f47">
 <style>
   body { font-family: sans-serif; max-width: 440px; margin: auto; padding: 16px; background: #fdf1f4; color: #4a1029; text-align: center; }
   input, button { width: 100%; box-sizing: border-box; padding: 12px; margin: 6px 0; font-size: 16px; border-radius: 8px; border: 1px solid #c98aa0; }
@@ -16,7 +20,14 @@
 </style>
 </head>
 <body>
-<h2>Devenir membre du Pôle Féminin</h2>
+<img src="icone.png" alt="" width="96" style="border-radius:22px">
+<h2>Pôle Féminin · Ma carte de membre</h2>
+
+<div id="installer" class="cache" style="background:#fff;border-radius:12px;padding:12px;margin-bottom:12px">
+  <b>📲 Installez l'application d'abord</b>
+  <p id="aide"></p>
+  <button id="boutonInstaller" class="cache">Installer</button>
+</div>
 
 <div id="formulaire">
   <div id="etape1">
@@ -99,6 +110,7 @@ async function montrer(m) {
 const dire = t => $('message').textContent = t;
 const etape = n => [1, 2, 3].forEach(i => $('etape' + i).classList.toggle('cache', i !== n));
 let courriel = '';
+const oublierAttente = () => { try { localStorage.removeItem('attente'); } catch (e) {} };
 
 function garder(m) {
   try { localStorage.setItem('macarte3', JSON.stringify(m)); } catch (e) {}
@@ -118,6 +130,7 @@ $('envoyer').onclick = () => attendre($('envoyer'), async () => {
   if (error) return dire(error.status === 429
     ? 'Attendez une minute avant de redemander un code.'
     : "Le courriel n'a pas pu être envoyé. Contactez la responsable.");
+  try { localStorage.setItem('attente', JSON.stringify({ courriel, t: Date.now() })); } catch (e) {}
   etape(2);
 });
 
@@ -126,6 +139,7 @@ $('valider').onclick = () => attendre($('valider'), async () => {
   if (!token) return dire('Écrivez le code reçu.');
   const { error } = await db.auth.verifyOtp({ email: courriel, token, type: 'email' });
   if (error) return dire('Code incorrect ou expiré.');
+  oublierAttente();
   const r = await db.rpc('ma_carte');
   if (r.error) return dire('Un problème est survenu. Contactez la responsable.');
   if (r.data) return garder(r.data);
@@ -141,7 +155,23 @@ $('creer').onclick = () => attendre($('creer'), async () => {
   garder(r.data);
 });
 
-$('recommencer').onclick = () => { etape(1); dire(''); };
+$('recommencer').onclick = () => { oublierAttente(); etape(1); dire(''); };
+
+// Proposer l'installation, sauf si on est déjà dans l'application
+const installee = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+let invite = null;
+if (!installee) {
+  $('installer').classList.remove('cache');
+  $('aide').textContent = /iphone|ipad|ipod/i.test(navigator.userAgent)
+    ? "Dans Safari : touchez Partager (carré avec une flèche), puis « Sur l'écran d'accueil » (Add to Home Screen). Ouvrez ensuite l'icône Pôle Féminin et inscrivez-vous là."
+    : "Dans Chrome : menu ⋮, puis « Ajouter à l'écran d'accueil » ou « Installer l'application ». Ouvrez ensuite l'icône Pôle Féminin et inscrivez-vous là.";
+}
+addEventListener('beforeinstallprompt', e => {   // Android : installation en un bouton
+  e.preventDefault(); invite = e;
+  $('boutonInstaller').classList.remove('cache');
+});
+$('boutonInstaller').onclick = () => invite && invite.prompt();
+addEventListener('appinstalled', () => $('installer').classList.add('cache'));
 $('autre').onclick = () => {
   try { localStorage.removeItem('macarte3'); } catch (e) {}
   location.reload();
@@ -153,6 +183,12 @@ $('telecharger').onclick = () => {
   lien.download = 'carte-' + $('image').dataset.id + '.png';
   lien.click();
 };
+
+// Retour après avoir lu le courriel : on réaffiche la case du code
+try {
+  const a = JSON.parse(localStorage.getItem('attente'));
+  if (a && Date.now() - a.t < 3600000) { courriel = a.courriel; etape(2); }
+} catch (e) {}
 
 // Sur le même téléphone, on réaffiche la carte au lieu d'inscrire deux fois
 try { const m = JSON.parse(localStorage.getItem('macarte3')); if (m) montrer(m); } catch (e) {}
