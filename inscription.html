@@ -19,15 +19,24 @@
 <h2>Devenir membre du Pôle Féminin</h2>
 
 <div id="formulaire">
-  <input id="prenom" maxlength="25" placeholder="Prénom" autocomplete="given-name">
-  <input id="famille" maxlength="30" placeholder="Nom de famille" autocomplete="family-name">
-  <input id="courriel" type="email" placeholder="Courriel @ulaval.ca" autocomplete="username">
-  <input id="mdp" type="password" placeholder="Choisissez un mot de passe (6 caractères min.)" autocomplete="new-password">
-  <p><small>N'utilisez pas votre mot de passe de l'Université Laval.</small></p>
-  <label><input id="accord" type="checkbox"> J'accepte que le Pôle Féminin enregistre mon nom, mon courriel et mes participations.</label>
-  <button id="envoyer">M'inscrire</button>
-  <button id="retrouver">J'ai déjà une carte</button>
-  <p><small>Déjà membre : écrivez seulement votre courriel et votre mot de passe.</small></p>
+  <div id="etape1">
+    <p>Nouvelle ou déjà membre : commencez par votre courriel.</p>
+    <input id="courriel" type="email" placeholder="Courriel @ulaval.ca" autocomplete="email">
+    <button id="envoyer">Recevoir le code</button>
+  </div>
+  <div id="etape2" class="cache">
+    <p>Un code a été envoyé à votre courriel. Regardez aussi dans les indésirables.</p>
+    <input id="code" inputmode="numeric" placeholder="Code reçu" autocomplete="one-time-code">
+    <button id="valider">Valider</button>
+    <button id="recommencer">Changer de courriel ou renvoyer</button>
+  </div>
+  <div id="etape3" class="cache">
+    <p>Bienvenue ! Complétez votre inscription.</p>
+    <input id="prenom" maxlength="25" placeholder="Prénom" autocomplete="given-name">
+    <input id="famille" maxlength="30" placeholder="Nom de famille" autocomplete="family-name">
+    <label><input id="accord" type="checkbox"> J'accepte que le Pôle Féminin enregistre mon nom, mon courriel et mes participations.</label>
+    <button id="creer">Créer ma carte</button>
+  </div>
 </div>
 
 <div id="carte" class="cache">
@@ -37,6 +46,7 @@
   <p>Sur iPhone : appuyez longuement sur la carte, puis « Enregistrer dans Photos ».</p>
   <p>Aux activités, montrez ce code (luminosité au maximum) :</p>
   <canvas id="codebarres"></canvas>
+  <button id="autre">Ce n'est pas ma carte</button>
 </div>
 <p id="message"></p>
 
@@ -87,40 +97,54 @@ async function montrer(m) {
 }
 
 const dire = t => $('message').textContent = t;
-const courrielSaisi = () => $('courriel').value.trim().toLowerCase();
+const etape = n => [1, 2, 3].forEach(i => $('etape' + i).classList.toggle('cache', i !== n));
+let courriel = '';
+
 function garder(m) {
   try { localStorage.setItem('macarte3', JSON.stringify(m)); } catch (e) {}
   dire('');
   montrer(m);
 }
 
-$('envoyer').onclick = async () => {
-  const prenom = $('prenom').value.trim(), famille = $('famille').value.trim();
-  const courriel = courrielSaisi(), mdp = $('mdp').value;
-  if (!prenom || !famille) return dire('Écrivez votre prénom et votre nom.');
-  if (!/^[a-z0-9._+-]+@ulaval\.ca$/.test(courriel)) return dire('Utilisez votre courriel qui finit par @ulaval.ca.');
-  if (mdp.length < 6) return dire('Le mot de passe doit avoir au moins 6 caractères.');
-  if (!$('accord').checked) return dire('Cochez la case pour continuer.');
-  $('envoyer').disabled = true;
-  const nom = prenom + ' ' + famille;
-  const { data, error } = await db.rpc('inscrire', { p_nom: nom, p_courriel: courriel, p_mdp: mdp });
-  $('envoyer').disabled = false;
-  if (error) return dire(error.message.includes('deja_inscrite')
-    ? 'Ce courriel est déjà inscrit. Utilisez « J\'ai déjà une carte ».'
-    : "L'inscription n'a pas fonctionné. Réessayez ou contactez la responsable.");
-  garder({ nom, id: data });
-};
+async function attendre(bouton, action) {
+  bouton.disabled = true; dire('');
+  try { await action(); } finally { bouton.disabled = false; }
+}
 
-$('retrouver').onclick = async () => {
-  const courriel = courrielSaisi(), mdp = $('mdp').value;
-  if (!courriel || !mdp) return dire('Écrivez votre courriel et votre mot de passe.');
-  $('retrouver').disabled = true;
-  const { data, error } = await db.rpc('retrouver', { p_courriel: courriel, p_mdp: mdp });
-  $('retrouver').disabled = false;
-  if (error) return dire('Un problème est survenu. Réessayez.');
-  if (data?.bloque) return dire('Trop d\'essais. Réessayez dans 15 minutes.');
-  if (!data) return dire('Courriel ou mot de passe incorrect.');
-  garder(data);
+$('envoyer').onclick = () => attendre($('envoyer'), async () => {
+  courriel = $('courriel').value.trim().toLowerCase();
+  if (!/^[a-z0-9._+-]+@ulaval\.ca$/.test(courriel)) return dire('Utilisez votre courriel qui finit par @ulaval.ca.');
+  const { error } = await db.auth.signInWithOtp({ email: courriel });
+  if (error) return dire(error.status === 429
+    ? 'Attendez une minute avant de redemander un code.'
+    : "Le courriel n'a pas pu être envoyé. Contactez la responsable.");
+  etape(2);
+});
+
+$('valider').onclick = () => attendre($('valider'), async () => {
+  const token = $('code').value.replace(/\s/g, '');
+  if (!token) return dire('Écrivez le code reçu.');
+  const { error } = await db.auth.verifyOtp({ email: courriel, token, type: 'email' });
+  if (error) return dire('Code incorrect ou expiré.');
+  const r = await db.rpc('ma_carte');
+  if (r.error) return dire('Un problème est survenu. Contactez la responsable.');
+  if (r.data) return garder(r.data);
+  etape(3);
+});
+
+$('creer').onclick = () => attendre($('creer'), async () => {
+  const prenom = $('prenom').value.trim(), famille = $('famille').value.trim();
+  if (!prenom || !famille) return dire('Écrivez votre prénom et votre nom.');
+  if (!$('accord').checked) return dire('Cochez la case pour continuer.');
+  const r = await db.rpc('ma_carte', { p_nom: prenom + ' ' + famille });
+  if (r.error || !r.data) return dire("L'inscription n'a pas fonctionné. Contactez la responsable.");
+  garder(r.data);
+});
+
+$('recommencer').onclick = () => { etape(1); dire(''); };
+$('autre').onclick = () => {
+  try { localStorage.removeItem('macarte3'); } catch (e) {}
+  location.reload();
 };
 
 $('telecharger').onclick = () => {
